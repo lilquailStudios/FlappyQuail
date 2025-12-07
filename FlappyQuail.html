@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flappy Quail</title>
+    <!-- Load Tailwind CSS for utility classes -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Import a fun font */
+        @import url('https://fonts.googleapis.com/css2?family=Luckiest+Guy&display=swap');
+        
+        body {
+            background-color: #e0f7fa; /* Light cyan background */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            padding: 10px;
+        }
+
+        #game-container {
+            background-color: #4dd0e1; /* Main sky color */
+            border: 8px solid #000000;
+            border-radius: 12px;
+            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4);
+            overflow: hidden;
+            position: relative;
+            /* Mobile portrait size */
+            max-width: 400px; 
+            width: 100%;
+            /* 9:16 aspect ratio */
+            aspect-ratio: 9 / 16; 
+        }
+
+        canvas {
+            display: block;
+            touch-action: manipulation; /* Important for mobile touch */
+            cursor: pointer;
+        }
+
+        /* Scoreboard and Control Panel */
+        #ui-panel {
+            font-family: 'Luckiest Guy', cursive;
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            padding: 10px;
+            z-index: 10;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            color: white;
+            text-shadow: 2px 2px 0 #000;
+        }
+
+        .score-text {
+            font-size: 2.5rem;
+            line-height: 1;
+            padding: 5px 15px;
+            background: rgba(0, 0, 0, 0.4);
+            border-radius: 8px;
+        }
+
+        #message-box {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 20;
+            text-align: center;
+            font-family: 'Luckiest Guy', cursive;
+            padding: 30px;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 20px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+            border: 4px solid #f97316; /* Orange border */
+            color: #1e3a8a;
+            user-select: none; /* Prevent text selection on mobile/desktop */
+        }
+
+        /* Styling for the main title on the start screen */
+        #message-box.start h2 {
+            font-size: 4rem; /* Larger title for start screen */
+            color: #f97316;
+            text-shadow: 3px 3px 0 #1e3a8a;
+            margin-bottom: 20px;
+        }
+        
+        #message-box h2 {
+            font-size: 3rem;
+            margin-bottom: 10px;
+            color: #f97316;
+        }
+
+        #message-box p {
+            font-size: 1.5rem;
+            margin-bottom: 20px;
+        }
+
+        .action-button {
+            padding: 10px 30px;
+            font-size: 1.5rem;
+            background-color: #f97316;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            box-shadow: 0 5px 0 #c2410c;
+            transition: all 0.1s;
+        }
+
+        .action-button:active {
+            box-shadow: 0 0 0 #c2410c;
+            transform: translateY(5px);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <canvas id="gameCanvas"></canvas>
+        
+        <div id="ui-panel">
+            <span class="score-text">Score: <span id="scoreValue">0</span></span>
+        </div>
+
+        <div id="message-box" style="display:none;">
+            <h2 id="messageTitle"></h2>
+            <p id="messageBody"></p>
+            <button class="action-button" id="startButton">Start Game</button>
+        </div>
+    </div>
+
+    <script>
+        // --- Game Configuration ---
+        const CONFIG = {
+            GRAVITY: 900,         // Pixels per second squared
+            FLAP_VELOCITY: -400,  // Upward velocity on flap
+            PIPE_SPEED: 150,      // Horizontal speed of pipes
+            PIPE_WIDTH: 80,
+            PIPE_GAP: 200,        // Vertical gap size
+            PIPE_SPACING: 400,    // Horizontal distance between pipes
+            GROUND_HEIGHT: 0.1,   // Ground takes up 10% of canvas height
+        };
+
+        // --- Game State ---
+        let canvas, ctx;
+        let gameContainer;
+        let quail = { x: 0, y: 0, velocity: 0, width: 60, height: 40, angle: 0, wingFrame: 0 };
+        let pipes = [];
+        let quailEggs = [];
+        let score = 0;
+        let gameRunning = false;
+        let lastTime = 0;
+        let pipeTimer = 0;
+
+        // --- UI Elements ---
+        let scoreValueEl, messageBoxEl, messageTitleEl, messageBodyEl, startButtonEl;
+
+        // --- Initialization ---
+
+        function setupUI() {
+            scoreValueEl = document.getElementById('scoreValue');
+            messageBoxEl = document.getElementById('message-box');
+            messageTitleEl = document.getElementById('messageTitle');
+            messageBodyEl = document.getElementById('messageBody');
+            startButtonEl = document.getElementById('startButton');
+
+            // Attach event listeners for flapping
+            canvas.addEventListener('click', flap);
+            canvas.addEventListener('touchstart', (e) => {
+                e.preventDefault(); // Prevent scrolling on touch
+                flap();
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e.code === 'Space' || e.key === ' ') {
+                    e.preventDefault();
+                    flap();
+                }
+            });
+            startButtonEl.addEventListener('click', startGame); 
+        }
+
+        function setupCanvas() {
+            canvas = document.getElementById('gameCanvas');
+            ctx = canvas.getContext('2d');
+            
+            if (!ctx) {
+                console.error("Failed to get 2D rendering context.");
+                return;
+            }
+
+            gameContainer = document.getElementById('game-container');
+            
+            // Set canvas size based on container aspect ratio
+            const resizeCanvas = () => {
+                canvas.width = gameContainer.clientWidth;
+                canvas.height = gameContainer.clientHeight;
+                
+                // Recalculate bird's starting horizontal position (CENTERED)
+                quail.x = canvas.width * 0.5; 
+                
+                if (scoreValueEl) {
+                    resetGame(false);
+                }
+                drawScene(); // Redraw scene after resize
+            };
+
+            window.addEventListener('resize', resizeCanvas);
+            resizeCanvas(); // Initial call
+        }
+
+        // --- Game Logic ---
+
+        function resetGame(showStartMessage = true) {
+            // Quail is centered
+            quail.y = canvas ? canvas.height * 0.5 : 0; 
+            quail.velocity = 0;
+            quail.angle = 0;
+            quail.wingFrame = 0;
+            pipes = [];
+            quailEggs = [];
+            score = 0;
+            pipeTimer = 0;
+            gameRunning = false;
+            
+            if (scoreValueEl) {
+                scoreValueEl.textContent = 0;
+            }
+
+            if (showStartMessage) {
+                // Start Screen
+                messageBoxEl.classList.add('start'); 
+                messageTitleEl.textContent = "Flappy Quail";
+                messageBodyEl.innerHTML = "Avoid the pipes and drop eggs every time you flap.<br>Tap to Flap or press SPACE!";
+                messageBoxEl.style.display = 'block';
+                startButtonEl.textContent = "Start Game";
+            } else {
+                 // Game Running
+                 messageBoxEl.style.display = 'none';
+                 messageBoxEl.classList.remove('start');
+                 startButtonEl.textContent = "Restart Game";
+            }
+        }
+
+        function showMessage(title, body) {
+            messageBoxEl.classList.remove('start'); // Ensure start styling is removed for Game Over
+            messageTitleEl.textContent = title;
+            messageBodyEl.innerHTML = body;
+            messageBoxEl.style.display = 'block';
+            startButtonEl.textContent = "Restart Game"; // Change button text to Restart
+        }
+
+        function startGame() {
+            // Reset the entire game state to ensure a clean start
+            resetGame(false); 
+            
+            messageBoxEl.style.display = 'none';
+            gameRunning = true;
+            lastTime = performance.now();
+            requestAnimationFrame(gameLoop);
+        }
+
+        function flap() {
+            if (!gameRunning) {
+                startGame();
+                return;
+            }
+            quail.velocity = CONFIG.FLAP_VELOCITY;
+            quail.wingFrame = 8; 
+            dropEgg();
+        }
+        
+        // --- Drawing Functions ---
+        function drawQuail(y, angle) {
+            if (!ctx) return;
+            ctx.save();
+            ctx.translate(quail.x, y);
+            ctx.rotate(angle);
+
+            // 1. Body (Darker Brown - main)
+            ctx.fillStyle = '#8b4513'; 
+            ctx.beginPath();
+            ctx.ellipse(0, 0, quail.width / 2, quail.height / 2, 0, 0, 2 * Math.PI);
+            ctx.fill();
+
+            // 2. Chest/Belly Patch (Lighter Tan)
+            ctx.fillStyle = '#f0e68c'; 
+            ctx.beginPath();
+            ctx.ellipse(0, 0, quail.width / 3, quail.height / 3, 0, 0, 2 * Math.PI);
+            ctx.fill();
+
+            // 3. Head (Slightly Lighter Brown)
+            ctx.fillStyle = '#a0522d'; 
+            ctx.beginPath();
+            ctx.arc(quail.width / 2.5, -quail.height / 4, quail.height / 3, 0, 2 * Math.PI);
+            ctx.fill();
+
+            // 4. Eye (Black)
+            ctx.fillStyle = 'black';
+            ctx.beginPath();
+            ctx.arc(quail.width / 1.5, -quail.height / 3, 3, 0, 2 * Math.PI);
+            ctx.fill();
+
+            // 5. Beak (Yellow)
+            ctx.fillStyle = '#ffd700';
+            ctx.beginPath();
+            ctx.moveTo(quail.width / 1.2, -quail.height / 3);
+            ctx.lineTo(quail.width / 1.2 + 8, -quail.height / 3);
+            ctx.lineTo(quail.width / 1.2, -quail.height / 3 + 5);
+            ctx.fill();
+            
+            // 6. Crest/Plume (Prominent Black Crest)
+            ctx.strokeStyle = '#000000'; 
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(quail.width / 2.5, -quail.height * 0.7);
+            ctx.bezierCurveTo(
+                quail.width / 2.5 + 5, -quail.height * 1.5, 
+                quail.width / 2.5 - 5, -quail.height * 1.8, 
+                quail.width / 2.5 - 10, -quail.height * 1.5 
+            );
+            ctx.stroke();
+            
+            // 7. Wings (Flapping based on wingFrame)
+            const flapAngle = Math.sin(quail.wingFrame) * Math.PI / 4 + Math.PI / 6;
+            const wingYOffset = -5;
+            const wingXOffset = -quail.width / 4;
+            const wingLength = quail.width * 0.7;
+
+            ctx.fillStyle = '#8b4513'; 
+            ctx.strokeStyle = '#654321';
+            ctx.lineWidth = 2;
+
+            // Right Wing
+            ctx.save();
+            ctx.translate(wingXOffset, wingYOffset);
+            ctx.rotate(flapAngle);
+            ctx.beginPath();
+            ctx.ellipse(0, 0, wingLength / 2.5, 5, 0, 0, 2 * Math.PI);
+            ctx.fill();
+            ctx.restore();
+
+            // Left Wing
+            ctx.save();
+            ctx.translate(wingXOffset, wingYOffset);
+            ctx.rotate(-flapAngle * 0.8);
+            ctx.beginPath();
+            ctx.ellipse(0, 0, wingLength / 2.5, 5, 0, 0, 2 * Math.PI);
+            ctx.fill();
+            ctx.restore();
+
+
+            ctx.restore();
+        }
+
+        function drawPipe(pipe) {
+            if (!ctx || !canvas) return;
+            const groundY = canvas.height * (1 - CONFIG.GROUND_HEIGHT);
+            const topHeight = pipe.y;
+            const bottomY = pipe.y + CONFIG.PIPE_GAP;
+            const bottomHeight = groundY - bottomY;
+
+            ctx.fillStyle = '#4c9b13'; 
+            ctx.strokeStyle = '#387c12';
+            ctx.lineWidth = 4;
+
+            // Draw Top Pipe Body & Cap
+            ctx.fillRect(pipe.x, 0, CONFIG.PIPE_WIDTH, topHeight);
+            ctx.strokeRect(pipe.x, 0, CONFIG.PIPE_WIDTH, topHeight);
+            ctx.fillRect(pipe.x - 10, topHeight - 30, CONFIG.PIPE_WIDTH + 20, 30);
+            ctx.strokeRect(pipe.x - 10, topHeight - 30, CONFIG.PIPE_WIDTH + 20, 30);
+
+            // Draw Bottom Pipe Body & Cap
+            ctx.fillRect(pipe.x, bottomY, CONFIG.PIPE_WIDTH, bottomHeight);
+            ctx.strokeRect(pipe.x, bottomY, CONFIG.PIPE_WIDTH, bottomHeight);
+            ctx.fillRect(pipe.x - 10, bottomY, CONFIG.PIPE_WIDTH + 20, 30);
+            ctx.strokeRect(pipe.x - 10, bottomY, CONFIG.PIPE_WIDTH + 20, 30);
+        }
+
+        function drawGround() {
+            if (!ctx || !canvas) return;
+            const groundY = canvas.height * (1 - CONFIG.GROUND_HEIGHT);
+            
+            // Ground (Brown)
+            ctx.fillStyle = '#9b5913';
+            ctx.fillRect(0, groundY, canvas.width, canvas.height);
+
+            // Grass line (Green)
+            ctx.fillStyle = '#4c9b13';
+            ctx.fillRect(0, groundY - 10, canvas.width, 10);
+        }
+
+        function drawEgg(egg) {
+            if (!ctx) return;
+            ctx.save();
+            ctx.translate(egg.x, egg.y);
+            ctx.rotate(egg.angle);
+
+            // Egg Shape (White/Cream)
+            ctx.fillStyle = '#f5f5dc';
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 10, 15, 0, 0, 2 * Math.PI);
+            ctx.fill();
+            
+            // Egg Speckles (Quail pattern)
+            ctx.fillStyle = '#654321';
+            for (let i = 0; i < 8; i++) {
+                ctx.beginPath();
+                ctx.arc((Math.random() * 15) - 7.5, (Math.random() * 20) - 10, Math.random() * 2 + 0.5, 0, 2 * Math.PI);
+                ctx.fill();
+            }
+
+            ctx.restore();
+        }
+        
+        function drawPipes() {
+            pipes.forEach(drawPipe);
+        }
+        
+        function drawEggs() {
+            quailEggs.forEach(drawEgg);
+        }
+
+        // --- Scene Drawing ---
+        function drawScene() {
+            if (!ctx || !canvas) return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawPipes();
+            drawEggs();
+            drawQuail(quail.y, quail.angle);
+            drawGround();
+        }
+
+
+        // --- Update Functions ---
+
+        function updateQuail(deltaTime) {
+            quail.velocity += CONFIG.GRAVITY * deltaTime;
+            quail.y += quail.velocity * deltaTime;
+            
+            // Tilt the quail based on vertical velocity
+            const maxAngle = Math.PI / 2;
+            const minAngle = -Math.PI / 6;
+            const normalizedVelocity = Math.max(-500, Math.min(500, quail.velocity)) / 1000 + 0.5;
+            quail.angle = minAngle + (maxAngle - minAngle) * normalizedVelocity;
+            
+            // Flap animation decay
+            if (quail.wingFrame > 0) {
+                quail.wingFrame -= deltaTime * 20; 
+                if (quail.wingFrame < 0) quail.wingFrame = 0;
+            }
+        }
+
+        function updatePipes(deltaTime) {
+            const groundY = canvas.height * (1 - CONFIG.GROUND_HEIGHT);
+            
+            pipes.forEach(pipe => {
+                pipe.x -= CONFIG.PIPE_SPEED * deltaTime;
+                
+                // Check for scoring
+                if (!pipe.scored && pipe.x < quail.x - quail.width / 2) {
+                    score++;
+                    pipe.scored = true;
+                    scoreValueEl.textContent = score;
+                }
+            });
+
+            // Remove off-screen pipes
+            pipes = pipes.filter(pipe => pipe.x + CONFIG.PIPE_WIDTH > 0);
+
+            // Pipe spawning logic
+            pipeTimer += CONFIG.PIPE_SPEED * deltaTime;
+            if (pipeTimer >= CONFIG.PIPE_SPACING) {
+                const minHeight = 50;
+                const maxHeight = groundY - CONFIG.PIPE_GAP - 50;
+                const gapCenter = minHeight + Math.random() * (maxHeight - minHeight);
+                
+                pipes.push({
+                    x: canvas.width,
+                    y: gapCenter - CONFIG.PIPE_GAP / 2,
+                    scored: false
+                });
+                pipeTimer = 0;
+            }
+        }
+        
+        function dropEgg() {
+            // Spawn an egg with some initial velocity and gravity
+            quailEggs.push({
+                x: quail.x - quail.width/2,
+                y: quail.y,
+                velocity: quail.velocity * 0.1,
+                gravity: CONFIG.GRAVITY * 0.5,
+                angle: 0,
+                angleVelocity: 5 
+            });
+        }
+        
+        function updateEggs(deltaTime) {
+            const groundY = canvas.height * (1 - CONFIG.GROUND_HEIGHT);
+            quailEggs.forEach(egg => {
+                egg.velocity += egg.gravity * deltaTime;
+                egg.y += egg.velocity * deltaTime;
+                egg.angle += egg.angleVelocity * deltaTime;
+                
+                // Land the egg softly
+                if (egg.y + 15 > groundY) {
+                    egg.y = groundY - 15;
+                    egg.velocity = 0;
+                    egg.gravity = 0;
+                    egg.angleVelocity = 0;
+                }
+            });
+        }
+
+        function checkCollision() {
+            const groundY = canvas.height * (1 - CONFIG.GROUND_HEIGHT);
+            
+            // 1. Ground collision
+            if (quail.y + quail.height / 2 > groundY) {
+                return true;
+            }
+
+            // 2. Pipe collision
+            for (const pipe of pipes) {
+                // Check if quail is horizontally aligned with the pipe
+                if (quail.x + quail.width / 2 > pipe.x && quail.x - quail.width / 2 < pipe.x + CONFIG.PIPE_WIDTH) {
+                    
+                    const topPipeCollision = quail.y - quail.height / 2 < pipe.y;
+                    const bottomPipeY = pipe.y + CONFIG.PIPE_GAP;
+                    const bottomPipeCollision = quail.y + quail.height / 2 > bottomPipeY;
+
+                    if (topPipeCollision || bottomPipeCollision) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // --- Main Game Loop ---
+
+        function gameLoop(currentTime) {
+            if (!gameRunning) {
+                drawScene(); 
+                requestAnimationFrame(gameLoop); 
+                return;
+            }
+
+            const deltaTime = (currentTime - lastTime) / 1000;
+            lastTime = currentTime;
+
+            // Update state
+            updateQuail(deltaTime);
+            updatePipes(deltaTime);
+            updateEggs(deltaTime);
+
+            // Check for game over
+            if (checkCollision()) {
+                gameRunning = false;
+                const finalScore = score;
+                showMessage("Game Over!", `You scored **${finalScore}** points!<br>The field now has ${quailEggs.length} quail eggs.`);
+            }
+
+            // Draw everything
+            drawScene();
+
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // --- Start the game after the window fully loads ---
+        window.onload = function() {
+            setupCanvas();
+            setupUI(); 
+            resetGame(true); // Shows the Flappy Quail title screen
+            
+            lastTime = performance.now();
+            requestAnimationFrame(gameLoop);
+        }
+    </script>
+</body>
+</html>
